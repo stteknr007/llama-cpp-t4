@@ -1,0 +1,69 @@
+name: Build llama.cpp for T4
+
+# Builds one llama.cpp release with machine code for the T4 only (sm_75), so a fresh Colab or Kaggle
+# runtime does not spend minutes compiling GPU code at every start (the official release ships the
+# T4 as "75-virtual": PTX that the driver compiles on first use). Same flags as llama.cpp's own
+# ubuntu-cuda 12.8 release job, except the architecture and the server's web UI (not needed).
+# The tarball unpacks to llama-<tag>/ like the official one; the official cudart-...-cuda-12.8
+# tarball supplies the CUDA runtime libraries.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: llama.cpp release tag to build (e.g. b12818)
+        required: true
+        default: b12818
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:12.8.2-devel-ubuntu24.04
+    steps:
+      - name: Tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates build-essential cmake ninja-build libssl-dev
+
+      - name: Source
+        run: git clone --depth 1 --branch "${{ inputs.tag }}" https://github.com/ggml-org/llama.cpp src
+
+      - name: Build (sm_75 machine code only)
+        run: |
+          cmake -S src -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_RPATH='$ORIGIN' \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+            -DGGML_BACKEND_DL=ON \
+            -DGGML_NATIVE=OFF \
+            -DGGML_CPU_ALL_VARIANTS=ON \
+            -DGGML_CUDA=ON \
+            -DGGML_CUDA_NCCL=OFF \
+            -DGGML_CUDA_CCCL_VERSION=v3.4.3 \
+            -DCMAKE_CUDA_ARCHITECTURES=75-real \
+            -DLLAMA_BUILD_EXAMPLES=OFF \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_TOOLS=ON \
+            -DLLAMA_BUILD_SERVER=ON \
+            -DLLAMA_USE_PREBUILT_UI=OFF
+          cmake --build build --config Release -j "$(nproc)"
+
+      - name: Pack
+        run: |
+          cp src/LICENSE build/bin/
+          tar -czf "llama-${{ inputs.tag }}-bin-ubuntu-cuda-12.8-x64-sm75.tar.gz" \
+            --transform "s,^\.,llama-${{ inputs.tag }}," -C build/bin .
+          sha256sum llama-*.tar.gz | tee SHA256SUMS
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}-sm75
+          name: llama.cpp ${{ inputs.tag }} for T4 (sm_75)
+          body: llama.cpp ${{ inputs.tag }} built with CMAKE_CUDA_ARCHITECTURES=75-real and CUDA 12.8 (otherwise the same flags as the official ubuntu-cuda 12.8 release). Use with the official cudart-llama-${{ inputs.tag }}-bin-ubuntu-cuda-12.8-x64.tar.gz.
+          files: |
+            llama-${{ inputs.tag }}-bin-ubuntu-cuda-12.8-x64-sm75.tar.gz
+            SHA256SUMS
